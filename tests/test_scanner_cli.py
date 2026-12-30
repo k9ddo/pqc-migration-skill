@@ -45,6 +45,36 @@ class TestScannerCLI(unittest.TestCase):
             r_med_exc = self._run(d, "--exclude", "b.conf", "--fail-on", "MEDIUM")
             self.assertEqual(r_med_exc.returncode, 1)
 
+    def test_inventory_outputs_share_default_skipped_directories(self):
+        with tempfile.TemporaryDirectory() as d:
+            for index, subdir in enumerate(("src", "nested/dist", "build", ".pytest_cache"), 1):
+                folder = os.path.join(d, subdir)
+                os.makedirs(folder)
+                with open(os.path.join(folder, "app.js"), "w", encoding="utf-8") as fh:
+                    fh.write("jwt.sign(p, k, { algorithm: 'RS256' });\n")
+                with open(os.path.join(folder, "package-lock.json"), "w", encoding="utf-8") as fh:
+                    json.dump({
+                        "lockfileVersion": 3,
+                        "packages": {"node_modules/jsonwebtoken": {"version": f"9.0.{index}"}},
+                    }, fh)
+
+            scan = self._run(d, "--json")
+            self.assertEqual(scan.returncode, 0, scan.stderr)
+            self.assertEqual({f["file"] for f in json.loads(scan.stdout)["findings"]}, {"src/app.js"})
+
+            bom = self._run(d, "--cbom")
+            self.assertEqual(bom.returncode, 0, bom.stderr)
+            libraries = [c for c in json.loads(bom.stdout)["components"] if c["type"] == "library"]
+            self.assertEqual([c["purl"] for c in libraries], ["pkg:npm/jsonwebtoken@9.0.1"])
+            properties = {p["name"]: p["value"] for p in libraries[0]["properties"]}
+            self.assertEqual(properties["pqc:lockfile"], "src/package-lock.json")
+
+            graph = self._run(d, "--graph")
+            self.assertEqual(graph.returncode, 0, graph.stderr)
+            nodes = json.loads(graph.stdout)["nodes"]
+            self.assertEqual([n["label"] for n in nodes if n["kind"] == "lockfile"], ["src/package-lock.json"])
+            self.assertEqual([n["id"] for n in nodes if n["kind"] == "library"], ["lib:npm:jsonwebtoken@9.0.1"])
+
     def test_fail_on_accepts_lowercase_and_mixed_case(self):
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "a.js"), "w", encoding="utf-8") as fh:
@@ -278,6 +308,21 @@ class TestScannerCLI(unittest.TestCase):
             self.assertNotIn("drop.pem", files)
             self.assertNotIn("sub/ignored_nested.py", files)
 
+    def test_skips_generated_full_report_and_still_scans_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "a.js"), "w", encoding="utf-8") as fh:
+                fh.write("jwt.sign(p, k, { algorithm: 'RS256' });\n")
+            report = self._run(d, "--full")
+            self.assertEqual(report.returncode, 0, report.stderr)
+            with open(os.path.join(d, "pqc-report-full.md"), "w", encoding="utf-8") as fh:
+                fh.write(report.stdout)
+
+            result = self._run(d, "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(result.stdout)
+            self.assertEqual({f["file"] for f in data["findings"]}, {"a.js"})
+            self.assertEqual(data["files_scanned"], 1)
+
     def test_skips_long_lines_and_binary_files(self):
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "long.py"), "w", encoding="utf-8") as fh:
@@ -353,11 +398,14 @@ class TestScannerCLI(unittest.TestCase):
                 "Button.spec.tsx",
                 "AuthTest.java",
                 "CryptoTests.cs",
+                "jose-util.t",
             ]
             for fn in test_files:
                 with open(os.path.join(d, fn), "w", encoding="utf-8") as fh:
                     fh.write("RS256\n")
             with open(os.path.join(d, "contest.java"), "w", encoding="utf-8") as fh:
+                fh.write("RS256\n")
+            with open(os.path.join(d, "app.ts"), "w", encoding="utf-8") as fh:
                 fh.write("RS256\n")
 
             r = self._run(d, "--json")
@@ -366,6 +414,7 @@ class TestScannerCLI(unittest.TestCase):
             for fn in test_files:
                 self.assertEqual(by_file[fn], "tests", fn)
             self.assertEqual(by_file["contest.java"], "src")
+            self.assertEqual(by_file["app.ts"], "src")
 
     def test_classify_path_mocks_dir_is_tests(self):
         with tempfile.TemporaryDirectory() as d:
@@ -382,6 +431,407 @@ class TestScannerCLI(unittest.TestCase):
             for rel in mock_files:
                 self.assertEqual(by_file[rel], "tests", rel)
             self.assertEqual(by_file["src/auth.ts"], "src")
+
+    def test_classify_path_e2e_and_fixtures_are_tests(self):
+        with tempfile.TemporaryDirectory() as d:
+            test_files = ["e2e/auth.ts", "src/__fixtures__/cert.pem"]
+            for rel in test_files + ["src/auth.ts"]:
+                path = os.path.join(d, *rel.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("RS256\n")
+
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            by_file = {f["file"].replace("\\", "/"): f["path_type"] for f in json.loads(r.stdout)["findings"]}
+            for rel in test_files:
+                self.assertEqual(by_file[rel], "tests", rel)
+            self.assertEqual(by_file["src/auth.ts"], "src")
+
+    def test_classify_path_cypress_and_snapshots_are_tests(self):
+        with tempfile.TemporaryDirectory() as d:
+            test_files = [
+                "cypress/e2e/login.cy.ts",
+                "src/__snapshots__/jwt.snap",
+                "login.cy.js",
+                "login.cy.jsx",
+                "login.cy.tsx",
+            ]
+            for rel in test_files + ["src/crypto/login.ts"]:
+                path = os.path.join(d, *rel.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("RS256\n")
+
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            by_file = {f["file"].replace("\\", "/"): f["path_type"] for f in json.loads(r.stdout)["findings"]}
+            for rel in test_files:
+                self.assertEqual(by_file[rel], "tests", rel)
+            self.assertEqual(by_file["src/crypto/login.ts"], "src")
+
+    def test_baseline_ratchet_mode_and_abuse_cases(self):
+        with tempfile.TemporaryDirectory() as d:
+            baseline_path = os.path.join(d, "pqc-baseline.json")
+            with open(os.path.join(d, "legacy.py"), "w", encoding="utf-8") as fh:
+                fh.write("JWT_SECRET='super-secret-value' # RS256\n")
+
+            r_write = self._run(d, "--write-baseline", baseline_path, "--json")
+            self.assertEqual(r_write.returncode, 0, r_write.stderr)
+            with open(baseline_path, encoding="utf-8") as fh:
+                raw_baseline = fh.read()
+            self.assertNotIn("super-secret-value", raw_baseline)
+            bdata = json.loads(raw_baseline)
+            self.assertEqual(bdata["baseline_version"], 1)
+            self.assertEqual(len(bdata["fingerprints"]), 1)
+
+            r_base = self._run(d, "--baseline", baseline_path, "--fail-on", "MEDIUM", "--json")
+            self.assertEqual(r_base.returncode, 0, r_base.stderr)
+            self.assertEqual(json.loads(r_base.stdout)["findings"], [])
+
+            with open(os.path.join(d, "new.py"), "w", encoding="utf-8") as fh:
+                fh.write("rsa.generate_private_key(65537, 2048)\n")
+            r_new = self._run(d, "--baseline", baseline_path, "--fail-on", "MEDIUM", "--json")
+            self.assertEqual(r_new.returncode, 1)
+            new_files = {f["file"] for f in json.loads(r_new.stdout)["findings"]}
+            self.assertEqual(new_files, {"new.py"})
+
+            # Both --baseline and --write-baseline together -> usage error
+            r_both = self._run(d, "--baseline", baseline_path, "--write-baseline", baseline_path)
+            self.assertEqual(r_both.returncode, 2)
+
+            # Corrupt / missing baseline -> exit 2
+            bad_path = os.path.join(d, "bad.json")
+            with open(bad_path, "w", encoding="utf-8") as fh:
+                fh.write("{not valid json")
+            self.assertEqual(self._run(d, "--baseline", bad_path).returncode, 2)
+            self.assertEqual(self._run(d, "--baseline", os.path.join(d, "missing.json")).returncode, 2)
+
+    def test_out_writers_handle_oserror_cleanly(self):
+        with tempfile.TemporaryDirectory() as d:
+            blocker = os.path.join(d, "blocker")
+            with open(blocker, "w", encoding="utf-8") as fh:
+                fh.write("not a directory\n")
+            blocked_path = os.path.join(blocker, "report.out")
+            for flag in ("--json-out", "--sarif-out", "--cbom-out", "--graph-out"):
+                r = self._run(d, flag, blocked_path)
+                self.assertEqual(r.returncode, 2, f"{flag} failed: {r.stderr}")
+                self.assertIn("error:", r.stderr, flag)
+                self.assertNotIn("Traceback", r.stderr, flag)
+
+    def test_diff_mode_and_ref_validation(self):
+        with tempfile.TemporaryDirectory() as d:
+            for bad_ref in ("--help", "-n", "main;id", "main branch", "HEAD\n"):
+                r_bad = self._run(d, "--diff", bad_ref)
+                self.assertEqual(r_bad.returncode, 2, f"expected exit 2 for {bad_ref!r}")
+
+            subprocess.run(["git", "init", d], check=True, capture_output=True)
+            subprocess.run(["git", "-C", d, "config", "user.email", "test@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", d, "config", "user.name", "Test User"], check=True, capture_output=True)
+            with open(os.path.join(d, "old.py"), "w", encoding="utf-8") as fh:
+                fh.write("rsa.generate_private_key(65537, 2048)\n")
+            subprocess.run(["git", "-C", d, "add", "."], check=True, capture_output=True)
+            subprocess.run(["git", "-C", d, "commit", "-m", "base"], check=True, capture_output=True)
+            base_sha = subprocess.run(
+                ["git", "-C", d, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            with open(os.path.join(d, "changed.py"), "w", encoding="utf-8") as fh:
+                fh.write("rsa.generate_private_key(65537, 2048)\n")
+            subprocess.run(["git", "-C", d, "add", "."], check=True, capture_output=True)
+            subprocess.run(["git", "-C", d, "commit", "-m", "change"], check=True, capture_output=True)
+
+            r_diff = self._run(d, "--diff", base_sha, "--json")
+            self.assertEqual(r_diff.returncode, 0, r_diff.stderr)
+            data = json.loads(r_diff.stdout)
+            self.assertEqual({f["file"] for f in data["findings"]}, {"changed.py"})
+
+
+    def test_modern_lockfiles_are_skipped_but_manifests_are_scanned(self):
+        lock_files = [
+            "bun.lock",
+            "Podfile.lock",
+            "Package.resolved",
+            "pubspec.lock",
+            "mix.lock",
+        ]
+        manifest_files = [
+            "package.json",
+            "Podfile",
+            "Package.swift",
+            "pubspec.yaml",
+            "mix.exs",
+        ]
+
+        with tempfile.TemporaryDirectory() as d:
+            for fn in lock_files + manifest_files:
+                with open(os.path.join(d, fn), "w", encoding="utf-8") as fh:
+                    fh.write("RS256\n")
+
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            data = json.loads(r.stdout)
+            scanned_files = {f["file"] for f in data["findings"]}
+            self.assertEqual(data["files_scanned"], len(manifest_files))
+            self.assertTrue(all(fn not in scanned_files for fn in lock_files))
+            self.assertEqual(scanned_files, set(manifest_files))
+
+    def test_baseline_detects_new_finding_in_already_flagged_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "app.py")
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write("rsa.generate_private_key(65537, 2048)\n")
+            baseline = os.path.join(d, "baseline.json")
+            r1 = self._run(d, "--write-baseline", baseline, "--json")
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            r2 = self._run(d, "--baseline", baseline, "--json")
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(json.loads(r2.stdout)["findings"], [])
+
+            with open(src, "a", encoding="utf-8") as fh:
+                fh.write("rsa.generate_private_key(65537, 4096)\n")
+            r3 = self._run(d, "--baseline", baseline, "--json")
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            findings = json.loads(r3.stdout)["findings"]
+            self.assertEqual(len(findings), 1)
+            self.assertEqual(findings[0]["count"], 2)
+
+    def test_diff_mode_in_git_subdirectory(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-b", "main", d], check=True, capture_output=True)
+            subprocess.run(["git", "-C", d, "config", "user.email", "t@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", d, "config", "user.name", "Test"], check=True, capture_output=True)
+            sub = os.path.join(d, "services", "api")
+            os.makedirs(sub, exist_ok=True)
+            with open(os.path.join(sub, "README.md"), "w", encoding="utf-8") as fh:
+                fh.write("init\n")
+            subprocess.run(["git", "-C", d, "add", "."], check=True, capture_output=True)
+            subprocess.run(["git", "-C", d, "commit", "-m", "init"], check=True, capture_output=True)
+
+            subprocess.run(["git", "-C", d, "checkout", "-b", "feat"], check=True, capture_output=True)
+            with open(os.path.join(sub, "keys.py"), "w", encoding="utf-8") as fh:
+                fh.write("rsa.generate_private_key(65537, 2048)\n")
+            subprocess.run(["git", "-C", d, "add", "."], check=True, capture_output=True)
+            subprocess.run(["git", "-C", d, "commit", "-m", "add keys"], check=True, capture_output=True)
+
+            r = self._run(sub, "--diff", "main", "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            data = json.loads(r.stdout)
+            self.assertEqual(data["files_scanned"], 1)
+            self.assertEqual({f["file"] for f in data["findings"]}, {"keys.py"})
+
+    def test_sniffler_test_map_classified_as_tests(self):
+        import scan_repo
+        self.assertEqual(scan_repo.classify_path(".sniffler/test-map.json"), "tests")
+        self.assertEqual(scan_repo.classify_path("meta/test-map.json"), "tests")
+
+    def test_pq_comment_does_not_suppress_ecc_keygen_or_nginx_tls_groups(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "keys.go"), "w", encoding="utf-8") as fh:
+                fh.write(
+                    "// TODO: consider X25519MLKEM768 for TLS\n"
+                    "k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)\n"
+                )
+            with open(os.path.join(d, "nginx_comment.conf"), "w", encoding="utf-8") as fh:
+                fh.write(
+                    "server {\n"
+                    "    ssl_ecdh_curve prime256v1; # TODO: X25519MLKEM768\n"
+                    "}\n"
+                    "server {\n"
+                    "    ssl_ecdh_curve prime256v1;#X25519MLKEM768\n"
+                    "}\n"
+                )
+            with open(os.path.join(d, "nginx_blocks.conf"), "w", encoding="utf-8") as fh:
+                fh.write(
+                    "server {\n"
+                    "    ssl_ecdh_curve X25519MLKEM768:X25519;\n"
+                    "}\n"
+                    "server {\n"
+                    "    ssl_ecdh_curve prime256v1;\n"
+                    "}\n"
+                )
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            findings = json.loads(r.stdout)["findings"]
+            by_rf = {(f["rule"], f["file"]): f for f in findings}
+            self.assertIn(("ecc-keygen", "keys.go"), by_rf)
+            self.assertEqual(by_rf[("ecc-keygen", "keys.go")]["severity"], "MEDIUM")
+            self.assertIn(("tls-groups", "nginx_comment.conf"), by_rf)
+            self.assertEqual(by_rf[("tls-groups", "nginx_comment.conf")]["severity"], "HIGH")
+            self.assertNotIn(("tls-groups-pq", "nginx_comment.conf"), by_rf)
+            self.assertIn(("tls-groups", "nginx_blocks.conf"), by_rf)
+            self.assertEqual(by_rf[("tls-groups", "nginx_blocks.conf")]["severity"], "HIGH")
+            self.assertIn(("tls-groups-pq", "nginx_blocks.conf"), by_rf)
+
+    def test_baseline_detects_swapped_second_finding_same_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "app.py")
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "a = rsa.generate_private_key(65537, 2048)\n"
+                    "b = rsa.generate_private_key(65537, 2048)\n"
+                )
+            baseline = os.path.join(d, "baseline.json")
+            r1 = self._run(d, "--write-baseline", baseline, "--json")
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "a = rsa.generate_private_key(65537, 2048)\n"
+                    "b = rsa.generate_private_key(65537, 4096)\n"
+                )
+            r2 = self._run(d, "--baseline", baseline, "--json")
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            findings = json.loads(r2.stdout)["findings"]
+            self.assertEqual(len(findings), 1)
+            self.assertEqual(findings[0]["count"], 2)
+
+    def test_backup_upload_note_distinguishes_encryption_cue(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "plain.sh"), "w", encoding="utf-8") as fh:
+                fh.write("pg_dump db | zstd > dump.sql.zst\n")
+            with open(os.path.join(d, "enc.sh"), "w", encoding="utf-8") as fh:
+                fh.write("aws s3 cp dump.sql.zst s3://bucket/ --sse aws:kms\n")
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            by_file = {f["file"]: f for f in json.loads(r.stdout)["findings"] if f["rule"] == "backup-upload"}
+            self.assertIn("no encryption cue detected", by_file["plain.sh"]["note"])
+            self.assertIn("encryption cue detected", by_file["enc.sh"]["note"])
+            self.assertNotIn("no encryption cue", by_file["enc.sh"]["note"])
+
+    def test_p1_redaction_and_ed25519_key_files(self):
+        import scan_repo
+        self.assertEqual(scan_repo.redact_secrets('password := "supersecret123"'), "password := [REDACTED]")
+        self.assertEqual(scan_repo.redact_secrets('password := [REDACTED]'), "password := [REDACTED]")
+        self.assertEqual(scan_repo.redact_secrets('{"api_key": "sk_live_987654321"}'), '{"api_key": [REDACTED]}')
+        self.assertEqual(scan_repo.redact_secrets('pass="my secret phrase"'), "pass=[REDACTED]")
+        self.assertEqual(scan_repo.redact_secrets('passphrase="correct horse battery staple"'), "passphrase=[REDACTED]")
+        self.assertEqual(scan_repo.redact_secrets('DB_PASS="hunter2"'), "DB_PASS=[REDACTED]")
+        self.assertIn("[content hidden]", scan_repo.redact_secrets("-----BEGIN ED25519 PRIVATE KEY----- abc"))
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "id_ed25519"), "w", encoding="utf-8") as fh:
+                fh.write("-----BEGIN ED25519 PRIVATE KEY-----\n")
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("key-files", {f["rule"] for f in json.loads(r.stdout)["findings"]})
+
+    def test_redacts_cloud_keys_and_url_credentials(self):
+        import scan_repo
+        cases = (
+            (
+                "export AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                "export AWS_SECRET_ACCESS_KEY=[REDACTED]",
+            ),
+            ("AZURE_STORAGE_KEY=abc123def456==", "AZURE_STORAGE_KEY=[REDACTED]"),
+            ('{"aws_secret_access_key": "wJalrSecret"}', '{"aws_secret_access_key": [REDACTED]}'),
+            ('secret_access_key := "wJalrSecret"', "secret_access_key := [REDACTED]"),
+            ("MY_ACCESS_KEY=abc123", "MY_ACCESS_KEY=[REDACTED]"),
+            ("APP_SECRET_KEY=xyz789", "APP_SECRET_KEY=[REDACTED]"),
+            (
+                "DATABASE_URL=postgres://user:supersecret@db.local/app",
+                "DATABASE_URL=postgres://user:[REDACTED]@db.local/app",
+            ),
+            (
+                "https://user:pass123@example.com/repo.git",
+                "https://user:[REDACTED]@example.com/repo.git",
+            ),
+            (
+                "redis://:mysecret@cache.internal:6379/0",
+                "redis://:[REDACTED]@cache.internal:6379/0",
+            ),
+            (
+                "postgres://user:pass=with=eq@db.local/app",
+                "postgres://user:[REDACTED]@db.local/app",
+            ),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(scan_repo.redact_secrets(raw), expected)
+
+        unchanged = (
+            'token := req.Header.Get("Authorization")',
+            'access_key := os.Getenv("AWS_ACCESS_KEY")',
+            "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE",
+            "https://git@github.com/org/repo.git",
+            "https://example.com/user:name@domain",
+            "http://localhost:8080/foo@bar",
+            "mailto:user@example.com",
+            "postgres://user:[REDACTED]@db.local/app",
+        )
+        for line in unchanged:
+            with self.subTest(unchanged=line):
+                self.assertEqual(scan_repo.redact_secrets(line), line)
+
+    def test_pqcignore_symlink_and_size_rejected(self):
+        import scan_repo
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+            ext_ignore = os.path.join(outside, "evil.pqcignore")
+            with open(ext_ignore, "w", encoding="utf-8") as fh:
+                fh.write("*.py # hide all\n")
+            link = os.path.join(d, ".pqcignore")
+            try:
+                os.symlink(ext_ignore, link)
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                rules, errs, is_local = scan_repo.load_pqcignore(d)
+                self.assertEqual(rules, [])
+                self.assertTrue(errs)
+                self.assertTrue(is_local)
+                os.unlink(link)
+
+            big = os.path.join(d, ".pqcignore")
+            with open(big, "w", encoding="utf-8") as fh:
+                fh.write("*.py # " + ("x" * (scan_repo.MAX_PQCIGNORE_BYTES + 10)) + "\n")
+            rules, errs, _ = scan_repo.load_pqcignore(d)
+            self.assertEqual(rules, [])
+            self.assertTrue(any("exceeds" in e for e in errs))
+
+    def test_dedupe_severity_upgrade_and_inline_string_comment(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "go.mod"), "w", encoding="utf-8") as fh:
+                fh.write("module example.com/test\n\ngo 1.24.0\n")
+            with open(os.path.join(d, "tls.go"), "w", encoding="utf-8") as fh:
+                fh.write(
+                    "package p\n"
+                    "import \"crypto/tls\"\n"
+                    "func cfg() *tls.Config {\n"
+                    "    return &tls.Config{\n"
+                    "        MinVersion: tls.VersionTLS12,\n"
+                    "        MaxVersion: tls.VersionTLS12,\n"
+                    "    }\n"
+                    "}\n"
+                )
+            with open(os.path.join(d, "str.go"), "w", encoding="utf-8") as fh:
+                fh.write('package p\nconst proto = "TLSv1.2 // TLSv1.3 preferred"\n')
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            by_file = {f["file"]: f for f in json.loads(r.stdout)["findings"] if f["rule"] == "tls-protocols"}
+            self.assertEqual(by_file["tls.go"]["severity"], "HIGH")
+            self.assertEqual(by_file["tls.go"]["line"], 6)
+            self.assertNotIn("str.go", by_file)
+
+    def test_yaml_pq_order_and_go_string_literal_not_downgraded(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "bad_order.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("curvePreferences:\n  - X25519\n  - X25519MLKEM768\n")
+            with open(os.path.join(d, "good_comment.yaml"), "w", encoding="utf-8") as fh:
+                fh.write("curvePreferences:\n  # comment\n  - SecP256r1MLKEM768\n  - X25519\n")
+            with open(os.path.join(d, "go_str.go"), "w", encoding="utf-8") as fh:
+                fh.write(
+                    "package p\n"
+                    'const note = "X25519MLKEM768"\n'
+                    "var c = &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}\n"
+                )
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            findings = json.loads(r.stdout)["findings"]
+            by_rf = {(f["rule"], f["file"]): f for f in findings}
+            self.assertIn(("tls-groups", "bad_order.yaml"), by_rf)
+            self.assertNotIn(("tls-groups-pq", "bad_order.yaml"), by_rf)
+            self.assertIn(("tls-groups-pq", "good_comment.yaml"), by_rf)
+            self.assertIn(("tls-groups", "go_str.go"), by_rf)
+            self.assertNotIn(("tls-groups-pq", "go_str.go"), by_rf)
 
 
 if __name__ == "__main__":

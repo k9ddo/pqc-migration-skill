@@ -63,6 +63,10 @@ CASES = [
     ("infra/Dockerfile.go19", 'FROM golang:1.9-alpine\n', {"old-runtime"}, set()),
     ("infra/Dockerfile.go", 'FROM golang:1.23-alpine\n', {"old-runtime"}, set()),
     ("infra/Dockerfile.go24", 'FROM golang:1.24-alpine\n', set(), {"old-runtime"}),
+    ("infra/Dockerfile.ruby2", 'FROM ruby:2.7-alpine\n', {"old-runtime"}, set()),
+    ("infra/Dockerfile.ruby3", 'FROM ruby:3.3-alpine\n', set(), {"old-runtime"}),
+    ("infra/Dockerfile.php7", 'FROM php:7.4-fpm\n', {"old-runtime"}, set()),
+    ("infra/Dockerfile.php8", 'FROM php:8.3-fpm\n', set(), {"old-runtime"}),
     ("k8s/ingress.yaml", '  nginx.ingress.kubernetes.io/ssl-protocols: "TLSv1.2"\n', {"tls-protocols"}, set()),
     ("infra/Caddyfile", 'protocols tls1.2\n', {"tls-protocols"}, set()),
     ("infra/haproxy.cfg", 'ssl-default-bind-options ssl-min-ver TLSv1.2\ncurves X25519:P-256\n',
@@ -684,14 +688,14 @@ def main():
 
     # ---- Stage 3b: per-language reference files ----
     import re
-    expected_langs = ["go.md", "python.md", "node.md", "java.md", "dotnet.md", "rust.md", "other.md"]
+    expected_langs = ["go.md", "python.md", "node.md", "java.md", "dotnet.md", "rust.md", "mobile.md", "other.md"]
     lang_dir = os.path.join(skill_root, "references", "lang")
     all_exist = all(os.path.isfile(os.path.join(lang_dir, lf)) for lf in expected_langs)
     skill_text_3b = open(os.path.join(skill_root, "SKILL.md"), encoding="utf-8").read()
     all_reffd = all(f"references/lang/{lf}" in skill_text_3b for lf in expected_langs)
     lang_refs = re.findall(r"references/lang/[A-Za-z0-9_.-]+", skill_text_3b)
     dangling_lang = [r for r in lang_refs if not os.path.isfile(os.path.join(skill_root, r))]
-    check("All 7 per-language reference files exist, are referenced in SKILL.md, with no dangling refs", all_exist and all_reffd and not dangling_lang, f"dangling={dangling_lang}")
+    check("All 8 per-language reference files exist, are referenced in SKILL.md, with no dangling refs", all_exist and all_reffd and not dangling_lang, f"dangling={dangling_lang}")
 
     # ---- Issue #7: skipped lines > MAX_LINE_LEN are reported, not silently dropped ----
     with tempfile.TemporaryDirectory() as ll_dir:

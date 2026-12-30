@@ -1,16 +1,25 @@
-# pqc-migration v0.1.0-beta.3 (Pre-release)
+# pqc-migration v1.0.0
 
-## What's New Since v0.1.0-beta.2
-- **Security & CLI hardening**:
-  - `check_tls.py`: reject shell metacharacters in `parse_target()` (`#94`) and require `--allow-private` for private/loopback/link-local targets (`#96`).
-  - `scan_repo.py`: strip UTF-8 BOM on scanned files, `.gitignore`, and `.pqcignore` (`#79`); support `--exclude` trailing-slash directory globs (`#58`); report skipped files, directories, symlinks, and long lines (`#67`); use longer Markdown code-span fences when snippets contain backticks (`#150`).
-- **Scanner accuracy**:
-  - Support `.gitignore` `!` negations and nested `.gitignore` files (`#89`).
-  - Refine `tls-groups` (`#90`), `rsa-sign` (`#91`, `#125` Go `rsa.Verify*`), `kex-ecdh` (`#81` Go `crypto/ecdh`), `crypto-libs` (`#92`, `#128` `setup.py`/`setup.cfg`), `classify_path` (`#48` test file conventions), `Containerfile` (`#124`), case-insensitive `openssl genpkey -algorithm` (`#112`), OpenSSL C TLS version constants (`#149`), inline `/* ... */` comments (`#147`), and `DSA`/`PGP` private key headers in `key-files` (`#148`).
-- **Quality & contributor experience**:
-  - `tools/check.py` self-tests (`tests/test_check_tool.py`), `120s` test timeout handling, `42` `unittest` cases, `0` docs warnings (`#87`), structured YAML issue forms, and `selftest.py` installed-folder support (`#145`).
+## What's New Since v0.1.0-beta.4
+- **Chat recall & signing coverage (`SKILL.md`, `scan_repo.py`)**:
+  - Tightened `V1-chat` summary rules so every distinct confirmed category from `pqc-report-full.md` stays represented (grouped onto one line rather than dropped), explicitly including `cosign`/`witness` signing keys in Helm values and CI workflows.
+  - Extended `codesign` to flag `witness run ... --signer-*` commands (with positive and negative fixtures).
+- **Mobile & React Native support (`#321`, `#323`, `#325`, `#327`, `#328`)**:
+  - Added `Podfile` and `Package.swift` manifests, `references/lang/mobile.md` (covering RN/Expo/Hermes, iOS `URLSession`/`CryptoKit`, Android `OkHttp`/`Conscrypt`, and Feb/Mar 2027 P-256 CA distrust pinning risk), iOS/RN crypto rules, `tls-pinning` (`INFO`), and Android `OkHttp` / `network_security_config.xml` rules.
+  - Validated on `RocketChat/Rocket.Chat.ReactNative` (3,428 files: 7 -> 19 findings, 0 regressions, 12 new `tls-pinning` hits, `react-native-keychain` added).
+- **Performance & precision (`scan_repo.py`)**:
+  - Zero-backtracking keyword prefilter (`_RULE_KEYWORDS`) + per-file rule hoisting cuts 6-repo scan time (`5,186` files) from `383.5s` to `~16.7s` single-pass (all 4 artifacts).
+  - Eliminated Go/Rust TLS false positives (`cert-manager`, `oauth2-proxy`, `supertokens-node`, `full-stack-fastapi-template` all at `0 HIGH`; `caddy` down to `1` cross-file `defaultCurves` ref; `rustls` `46 -> 28`).
+  - Fixed Go `token :=` redaction corruption, `key-files` double-slice redaction, structured `package.json`/`Cargo.toml` parsing, and `.t` test classification (`#292`).
+- **CBOM, graph, recall & multi-output (`cbom.py`, `graph.py`, `ast_python.py`, `scan_repo.py`)**:
+  - Added `yarn.lock`, `pnpm-lock.yaml`, `Pipfile.lock`, and `Gemfile.lock` parsers (`#306`), CycloneDX 1.6 schema compliance (`0` invalid `algorithmProperties`), `ML-DSA` signature primitive split, anchored `PQC_READY_PKGS`, `go.sum` and `purl` dedup, and symlink `commonpath` guards (`#293`).
+  - Added simultaneous `--json-out`, `--cbom-out`, `--graph-out`, `--sarif-out`, capped `skipped_files`, and `skill_version` (`1.0.0`) metadata (`#295`, `#296`).
+  - Added recall for `aws_lc_rs`, `ring`, `pki.Generate*`, `jose`, numeric WebAuthn COSE IDs, `backup-upload` (including cloud SDKs), and Python `Ed25519`/`Ed448`/`X25519`/`X448` `PrivateKey.generate()`.
+- **Security & tooling**:
+  - Eliminated shell injection in `action.yml` and blocked CGNAT (`100.64.0.0/10`) in `check_tls.py` (`#303`).
+  - Slimmed `SKILL.md` by extracting `references/report-template.md` (`#287`), added `tools/check_report.py --full` (`#285`), exposure-aware triage & DR rules (`#284`), and `tests/test_frontmatter.py` (`#306`).
 
-**Ships as beta.** Under the 5-point stability rule against rules-only `C` (`n=3` on `pomerium` @ `f0dd3f22` and `traefik-helm` @ `49257540`, blind, interleaved, `gemini-4-hydrogen-medium`, `0` runs `"not run"`), `V1-chat` (the default summary users see in chat) scored **`25/33` (`75.8%`, both Eval 1 and Eval 2) vs `C` `27/33` (`81.8%`, both evaluators)** on in-scope recall (**`-6.1` percentage points**; All-GT `40/48` [`83.3%`] vs `C` `42/48` [`87.5%`], `-4.2` pts). `V1-file` (`pqc-report-full.md`) scored **`26–27/33`** (`78.8–81.8%`) in-scope and **`41–42/48`** (`85.4–87.5%`) All-GT. Because `V1-chat` trails `C` by more than 5 points in-scope, `pqc-migration` remains beta.
+**Honest benchmark status:** In the prior blind interleaved benchmark (`n=3` on `pomerium` @ `f0dd3f22` and `traefik-helm` @ `49257540`, `gemini-4-hydrogen-medium`, `0` runs `"not run"`), `V1-chat` scored **`25/33` (`75.8%`) vs `C` `27/33` (`81.8%`)** on in-scope recall (`-6.1` pts; `V1-file` scored `26–27/33`). This release fixes the known `V1-chat` miss (`witness` cosigning keys in `codesign` + the no-drop category rule in `SKILL.md`), **but Stage 4 fresh-repo blind re-benchmarking has not yet been re-run** — we will update this section as soon as it is measured.
 
 ## What It Does
 - **Static repository scanner (`pqc-migration/scripts/scan_repo.py`)**: Regex-based scanner (treated as a starting point alongside a 9-category coverage checklist) for RSA, ECC, DH, Ed25519, and PGP across source code, TLS configs, Dockerfiles, and manifests.
@@ -19,30 +28,18 @@
 - **Portable skill + agent-specific manual commands (`pqc-migration/SKILL.md`, `pqc-migration/commands/`, `pqc-migration/scripts/install_commands.py`)**: `SKILL.md` uses pure Agent Skills spec frontmatter (auto-trigger + `/pqc-migration`); `commands/claude/*.md` (`disable-model-invocation: true`, `argument-hint`) and `agents/openai.yaml` (`allow_implicit_invocation: false`) preserve manual-only invocation.
 
 ## Release Assets
-- **Claude Code / CLI agents** (`pqc-migration.skill`, `42` files, includes `commands/`, `agents/openai.yaml`, `references/agent-setup.md`, and `references/lang/*.md`):
-  - SHA-256: `78522a892dbc305b797f4a2ea727f17504fb8f784e22aead67be81252687804a`
-- **Claude.ai web/desktop upload** (`pqc-migration-claude-ai.skill`, `14` files, frontmatter limited to `name`, `description`, `compatibility`, includes `references/lang/*.md`):
-  - SHA-256: `37dd1f38d93ebf2ddf8d1c20e6d084967ff5a152b952090947900ae48e04dd98`
+- **Claude Code / CLI agents** (`pqc-migration.skill`, `46` files, includes `commands/`, `agents/openai.yaml`, `references/agent-setup.md`, and `references/lang/*.md`):
+  - SHA-256: `8d284cffa3d392234452ba038c82c735ec7f642c0b191b652d119102d43683b6`
+- **Claude.ai web/desktop upload** (`pqc-migration-claude-ai.skill`, `18` files, frontmatter limited to `name`, `description`, `compatibility`, includes `references/lang/*.md`):
+  - SHA-256: `71fec411471ccc264c587b516dd908e1a5ec1292ec931c13cbe6d8b6bbaf25af`
 
 ## Contributors
-Thank you to everyone who contributed to `v0.1.0-beta.3` and earlier beta releases:
+Thank you to everyone who helped bring `pqc-migration` to **v1.0.0** — every PR, rule fix, review, issue report, and live test made this release stronger!
 - `@sujalmallick`
-- `@jay23606` (PRs `#107`, `#132`, `#138`, `#142`)
-- `@hasan2733` (PRs `#52`, `#156`, `#158`)
-- `@kartikbhai23` (PRs `#129`, `#130`)
-- `@mangeshraut712` (PRs `#23`, `#24`, `#43`)
-- `@lb1192176991-lab` (PRs `#61`, `#62`, `#63`)
-- `@chenxiaokeng666-prog` (PRs `#117`, `#118`, `#119`)
-- `@muthuganesha567-png` (PR `#136`)
-- `@etolip` (PR `#145`)
-- `@mehmetalikaner` (PR `#155`)
-- `@niyati2912` (PR `#157`)
-- `@Yashas2004` (PR `#173`)
-- `@KiranSinha872` (PR `#54`)
-- `@kruthikh` (PR `#74`)
-- `@ChidanandB16` (PR `#109`)
-- `@DevByPurva` (PR `#134`)
-- `@Shiroe-95` (PR `#137`)
+- `@rajumuke-dev` (`#292`)
+- `@Ansh-vishwakarma26` (`#305`)
+- `@Epicguest97`
+- `@ZweeTy23`, `@whqxc`, `@jay23606`, `@hasan2733`, `@Yashas2004`, `@12Moonlight`, `@200msEthan`, `@Beehtrix`, `@Brilliancoder`, `@Yurii201811`, `@amirplop`, `@bhumika-231206`, `@bugs0000`, `@kanalia7355`, `@longmao623`, `@kartikbhai23`, `@mangeshraut712`, `@lb1192176991-lab`, `@chenxiaokeng666-prog`, `@muthuganesha567-png`, `@etolip`, `@mehmetalikaner`, `@niyati2912`, `@KiranSinha872`, `@kruthikh`, `@ChidanandB16`, `@DevByPurva`, `@Shiroe-95`
 
 ## Install Paths per Agent
 
@@ -64,7 +61,7 @@ Run `python pqc-migration/scripts/install_commands.py --agent <name> --dest <pro
 For **Claude.ai**, enable **Code execution and file creation** under **Settings > Capabilities**, upload `pqc-migration-claude-ai.skill` under **Settings > Capabilities > Skills**, and toggle the skill on.
 
 ## Verification Status
-- **CI result**: GitHub Actions `Check` (`check.yml`) passing (`check (ubuntu-latest, 3.12)`, `check (ubuntu-22.04, 3.8)`, `check (windows-latest, 3.12)`, `pr-guards`; `check-macos` skipped). Local `python tools/check.py` `PASSED (8/8 stages)` (`12` unittest tests, `175 PASS, 2 SKIP` on Windows); WSL `selftest.py` (`0 FAIL, 0 SKIP` with OpenSSL 3.5.0).
+- **CI result**: GitHub Actions `Check` (`check.yml`) passing (`check (ubuntu-latest, 3.12)`, `check (ubuntu-22.04, 3.8)`, `check (windows-latest, 3.12)`, `check-macos`, `pr-guards`). On `develop`, `unittest` runs `138` tests (one live TLS test skipped without `PQC_LIVE=1` + OpenSSL 3.5+); `selftest.py` reports `187 PASS, 2 SKIP` on Windows with `pqc-migration-claude-ai.skill` built (`3 SKIP` without it); WSL `selftest.py` passes (`0 FAIL, 0 SKIP` with OpenSSL 3.5.0).
 - **Claude.ai upload result**: `NOT TESTED` (pending manual upload of `pqc-migration-claude-ai.skill`; CI builds and validates its package layout).
 - **Prompt & slash-command test result**: `20/20` on the 20-prompt trigger router (`10/10` true positives, `10/10` true negatives) and `3/3` with `(verify)` vs `0/3` without on blind version-support trap prompts; Antigravity live-tested end-to-end on Windows (`/pqc-migration`, `/pqc-scan`, `/pqc-tls <host>`, `/pqc-expand` via `~/.gemini/config/skills/pqc-migration/`); Claude.ai web UI hand-test `NOT TESTED`.
 
@@ -79,7 +76,8 @@ For **Claude.ai**, enable **Code execution and file creation** under **Settings 
   - Scanner-only (`9` pinned repos, `45` GT items): ours `26/45` (`23/39` in-scope, `9–18` lines) vs `pqc_scan.py` `28/45` default (`23/39` in-scope, `20–570` lines; `29/45` with `--include-tests`); ours `0/6` on `traefik-helm` vs theirs `2/6`.
 - **No external validator / Claude.ai upload unverified**: No external skill validator CLI was run; Claude.ai acceptance of `pqc-migration-claude-ai.skill` is **unverified until the owner uploads it**. Its `manual-plus-auto-trigger` description excludes symmetric crypto (`AES`, `SHA-256`, `bcrypt`) and general coding questions (**design intent, not measured** — the 5 should-trigger / 5 should-not-trigger examples in `README.md` must be hand-tested after upload to Claude.ai).
 - **Evaluator & redaction caveats**: Step D inter-evaluator agreement (`17/18` exact `gt_matched`, `18/18` within ±1 on 18 blind reports) uses the same rubric on small samples (`n=3` per repo). Earlier `B_7c` blind scoring had `[tool]` path redaction that caused `VERIFY` deductions (`2.67` redacted vs `3.17` unredacted).
-- **Slash commands docs-verified (except Antigravity)**: Antigravity (`/pqc-migration`, `/pqc-scan`, `/pqc-tls <host>`, `/pqc-expand`) has been live-tested end-to-end on Windows; Claude Code (`/pqc-scan`), Gemini CLI (`/pqc:scan`), and the other 7 CLI agents have not been live-invoked (tracked in `#15`); Claude.ai `.skill` upload has not been live-tested in an authenticated session.
+- **Slash commands docs-verified (live-tested subset matches `README.md`)**: Claude Code (live-tested on 805-file repo, `#254`), Antigravity (`/pqc-migration`, `/pqc-scan`, `/pqc-tls <host>`, `/pqc-expand` on Windows), Codex CLI (`$pqc-migration`, `#255`), and GitHub Copilot (VS Code project path, `#256`) have been live-tested end-to-end; Gemini CLI (`/pqc:scan`), Cursor, Windsurf, Cline, Roo Code, and OpenCode remain docs-verified only (not live-invoked); Claude.ai `.skill` upload has not been live-tested in an authenticated session.
 - **`age` scanner precision below target**: On `FiloSottile/age`, `src` precision is `9/13 = 69.2%` against the `80%` target (miss).
 - **Primary actionability benchmark scope**: Covers 3 repos (`node-express-boilerplate`, `django-oauth-toolkit`, `FiloSottile/age`), `n=2` per condition; Condition `A` actionability (`~2.33`) is estimated from Stage 1.5.
-- **Windows skips live handshake tests**: `selftest.py` skips the 4 live OpenSSL `s_server` PQ handshake tests on Windows when local `openssl` is `< 3.5.0`.
+- **Early-release status (`v1.0.0`)**: Consistent with `README.md` and `SECURITY.md`, treat `v1.0.0` as an early release until Stage 4 fresh-repo blind validation is completed.
+- **Windows skips live handshake tests**: `selftest.py` has 1 skip block (`selftest.py:420`) for live OpenSSL `s_server` PQ handshake tests when local `openssl` is `< 3.5.0`. On Windows, symlink (`selftest.py:238`) and unbuilt Claude.ai package (`selftest.py:631`) checks can also skip, yielding `2–3 SKIP` total.
