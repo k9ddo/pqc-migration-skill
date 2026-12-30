@@ -75,6 +75,28 @@ class TestScannerCLI(unittest.TestCase):
             self.assertEqual([n["label"] for n in nodes if n["kind"] == "lockfile"], ["src/package-lock.json"])
             self.assertEqual([n["id"] for n in nodes if n["kind"] == "library"], ["lib:npm:jsonwebtoken@9.0.1"])
 
+    def test_skips_coverage_and_framework_cache_dirs(self):
+        with tempfile.TemporaryDirectory() as d:
+            samples = {
+                "coverage/lcov-report/app.js.html": "jwt.sign(p, k, { algorithm: 'RS256' });\n",
+                "htmlcov/auth_py.html": "rsa.generate_private_key(65537, 2048)\n",
+                ".nuxt/app.js": "jwt.sign(p, k, { algorithm: 'RS256' });\n",
+                ".svelte-kit/output/server.js": "jwt.sign(p, k, { algorithm: 'RS256' });\n",
+                ".turbo/cache/build.js": "jwt.sign(p, k, { algorithm: 'RS256' });\n",
+                "src/app.py": "rsa.generate_private_key(65537, 2048)\n",
+            }
+            for rel, content in samples.items():
+                path = os.path.join(d, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            data = json.loads(r.stdout)
+            self.assertEqual(data["files_scanned"], 1)
+            self.assertEqual({f["file"] for f in data["findings"]}, {"src/app.py"})
+
     def test_fail_on_accepts_lowercase_and_mixed_case(self):
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "a.js"), "w", encoding="utf-8") as fh:
@@ -762,6 +784,83 @@ class TestScannerCLI(unittest.TestCase):
             with self.subTest(unchanged=line):
                 self.assertEqual(scan_repo.redact_secrets(line), line)
 
+    def test_redacts_suffixed_escaped_basic_cli_camel_and_at_url(self):
+        import scan_repo
+        cases = (
+            ('API_KEY_PROD = "sk-live-supersecret123"', "API_KEY_PROD = [REDACTED]"),
+            ('DB_PASSWORD_HASH = "hunter2supersecret"', "DB_PASSWORD_HASH = [REDACTED]"),
+            ('JWT_SECRET_V2 = "my_jwt_secret_value"', "JWT_SECRET_V2 = [REDACTED]"),
+            ('OAUTH_TOKEN_VALUE = "tok_abcdef123456"', "OAUTH_TOKEN_VALUE = [REDACTED]"),
+            ('PRIVATE_KEY_PEM = "rawsecretkeymaterial"', "PRIVATE_KEY_PEM = [REDACTED]"),
+            (r'API_KEY="abc\"def_LEAKED_REST"', "API_KEY=[REDACTED]"),
+            ('apiKey = "sk-test-12345"', "apiKey = [REDACTED]"),
+            ('curl -H "Authorization: Basic dXNlcjpwYXNzd29yZA=="', 'curl -H "Authorization: Basic [REDACTED]"'),
+            ('curl -H "Authorization: bearer eyJhbGciOiJIUzI1NiJ9.abcdef"', 'curl -H "Authorization: bearer [REDACTED]"'),
+            ('{"jsonwebtoken": "eyJhbGciOiJSUzI1NiJ9.abcdef"}', '{"jsonwebtoken": [REDACTED]}'),
+            ("gpg --passphrase mysecretpass --encrypt file.txt", "gpg --passphrase [REDACTED] --encrypt file.txt"),
+            ("openssl genrsa -passout env:MY_SECRET_VAR 2048", "openssl genrsa -passout [REDACTED] 2048"),
+            (
+                "postgres://admin:p@ssword123@db.internal:5432/app",
+                "postgres://admin:[REDACTED]@db.internal:5432/app",
+            ),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(scan_repo.redact_secrets(raw), expected)
+
+        unchanged = (
+            "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE",
+            "MAX_TOKENS = 4096",
+            '"jsonwebtoken": "^9.0.0",',
+            '"jsonwebtoken": "~8.5.1"',
+            "Bearer token is passed in header",
+            'token := req.Header.Get("Authorization")',
+            "https://git@github.com/org/repo.git",
+            "https://example.com/user:name@domain",
+            "postgres://admin:[REDACTED]@db.internal:5432/app",
+        )
+        for line in unchanged:
+            with self.subTest(unchanged=line):
+                self.assertEqual(scan_repo.redact_secrets(line), line)
+
+    def test_classify_config_source_and_json_field(self):
+        import scan_repo
+        cases = (
+            ("nginx.conf", "ssl_ecdh_curve X25519:P-256;", "tls-groups", "config"),
+            ("deploy/values.yaml", "tls: TLSv1.2", "tls-protocols", "config"),
+            ("Dockerfile", "FROM node:18-alpine", "old-runtime", "config"),
+            ("src/jwt.js", 'const alg = process.env.JWT_ALG || "RS256";', "jwt-sig", "config"),
+            ("src/auth.py", 'alg = os.getenv("JWT_ALG")', "jwt-sig", "config"),
+            ("src/cfg.go", 'curve := viper.GetString("tls.curve")', "tls-groups", "config"),
+            ("src/jwt.js", 'jwt.sign(payload, key, { algorithm: "RS256" })', "jwt-sig", "hardcoded"),
+            ("src/app.go", "k, _ := rsa.GenerateKey(rand.Reader, 2048)", "rsa-keygen", "hardcoded"),
+            ("agessh/agessh.go", "ourPublicKey, err := curve25519.X25519(ephemeral, curve25519.Basepoint)", "kex-ecdh", "hardcoded"),
+            ("src/tls.go", "MinVersion: tls.VersionTLS12, // overridable via env", "tls-protocols", "hardcoded"),
+            ("src/kex.py", "k = rsa.generate_private_key(65537, settings.KEY_SIZE)", "rsa-keygen", "hardcoded"),
+            ("scripts/gen.sh", "openssl genrsa -out key.pem 2048", "rsa-keygen", "hardcoded"),
+            ("package.json", '"jsonwebtoken": "^9.0.0"', "crypto-libs", "unknown"),
+            ("Cargo.toml", 'ring = "0.17"', "crypto-libs", "unknown"),
+            ("src/kex.py", "kex = configured_group()", "kex-ecdh", "unknown"),
+            ("README.md", 'Example: jwt.sign(payload, key, { algorithm: "RS256" })', "jwt-sig", "unknown"),
+        )
+        for rel, snippet, rule, expected in cases:
+            with self.subTest(rel=rel, rule=rule, snippet=snippet):
+                self.assertEqual(scan_repo.classify_config_source(rel, snippet, rule), expected)
+
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "nginx.conf"), "w", encoding="utf-8") as fh:
+                fh.write("ssl_ecdh_curve X25519:P-256;\n")
+            with open(os.path.join(d, "app.go"), "w", encoding="utf-8") as fh:
+                fh.write("package main\nfunc main() { rsa.GenerateKey(nil, 2048) }\n")
+            with open(os.path.join(d, "env.py"), "w", encoding="utf-8") as fh:
+                fh.write('import os\nalg = os.getenv("JWT_ALG") or "RS256"\n')
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            by_file = {f["file"]: f["config_source"] for f in json.loads(r.stdout)["findings"]}
+            self.assertEqual(by_file["nginx.conf"], "config")
+            self.assertEqual(by_file["app.go"], "hardcoded")
+            self.assertEqual(by_file["env.py"], "config")
+
     def test_pqcignore_symlink_and_size_rejected(self):
         import scan_repo
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
@@ -832,6 +931,130 @@ class TestScannerCLI(unittest.TestCase):
             self.assertIn(("tls-groups-pq", "good_comment.yaml"), by_rf)
             self.assertIn(("tls-groups", "go_str.go"), by_rf)
             self.assertNotIn(("tls-groups-pq", "go_str.go"), by_rf)
+
+    def test_go_124_detection_uses_nearest_ancestor_go_mod(self):
+        go_tls12 = (
+            "package p\n"
+            'import "crypto/tls"\n'
+            "var c = &tls.Config{MinVersion: tls.VersionTLS12}\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            files = {
+                "services/api/go.mod": "module example.com/api\n\ngo 1.24.0\n",
+                "services/api/pkg/tls.go": go_tls12,
+                "services/api/legacy/go.mod": "module example.com/api/legacy\n\ngo 1.22.0\n",
+                "services/api/legacy/tls.go": go_tls12,
+                "services/api/nodir/go.mod": "module example.com/api/nodir\n",
+                "services/api/nodir/tls.go": go_tls12,
+                "services/other/tls.go": go_tls12,
+                "services/sub/nested/go.mod": "module example.com/sub/nested\n\ngo 1.25.0\n",
+                "services/sub/tls.go": go_tls12,
+            }
+            for rel, content in files.items():
+                full = os.path.join(d, *rel.split("/"))
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+
+            r = self._run(d, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            by_file = {
+                f["file"]: f for f in json.loads(r.stdout)["findings"] if f["rule"] == "tls-protocols"
+            }
+            self.assertEqual(by_file["services/api/pkg/tls.go"]["severity"], "INFO")
+            self.assertIn("Go 1.24+", by_file["services/api/pkg/tls.go"]["note"])
+            self.assertEqual(by_file["services/api/legacy/tls.go"]["severity"], "HIGH")
+            self.assertEqual(by_file["services/api/nodir/tls.go"]["severity"], "HIGH")
+            self.assertEqual(by_file["services/other/tls.go"]["severity"], "HIGH")
+            self.assertEqual(by_file["services/sub/tls.go"]["severity"], "HIGH")
+
+            # Root go 1.22.0 is overridden by a 1.24+ subdirectory go.mod.
+            with open(os.path.join(d, "go.mod"), "w", encoding="utf-8") as fh:
+                fh.write("module example.com/root\n\ngo 1.22.0\n")
+            r_old_root = self._run(d, "--json")
+            self.assertEqual(r_old_root.returncode, 0, r_old_root.stderr)
+            by_file = {
+                f["file"]: f for f in json.loads(r_old_root.stdout)["findings"] if f["rule"] == "tls-protocols"
+            }
+            self.assertEqual(by_file["services/api/pkg/tls.go"]["severity"], "INFO")
+            self.assertEqual(by_file["services/other/tls.go"]["severity"], "HIGH")
+
+            # Root go 1.24.0 applies to modules without a nearer go.mod, not to legacy/nodir overrides.
+            with open(os.path.join(d, "go.mod"), "w", encoding="utf-8") as fh:
+                fh.write("module example.com/root\n\ngo 1.24.0\n")
+            r_new_root = self._run(d, "--json")
+            self.assertEqual(r_new_root.returncode, 0, r_new_root.stderr)
+            by_file = {
+                f["file"]: f for f in json.loads(r_new_root.stdout)["findings"] if f["rule"] == "tls-protocols"
+            }
+            self.assertEqual(by_file["services/other/tls.go"]["severity"], "INFO")
+            self.assertEqual(by_file["services/api/legacy/tls.go"]["severity"], "HIGH")
+            self.assertEqual(by_file["services/api/nodir/tls.go"]["severity"], "HIGH")
+
+    def test_go_124_detection_respects_skip_dirs_and_reparse_guards(self):
+        from unittest import mock
+        import scan_repo
+
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+            with open(os.path.join(d, "go.mod"), "w", encoding="utf-8") as fh:
+                fh.write("module example.com/root\n\ngo 1.24.0\n")
+
+            vendor_pkg = os.path.join(d, "vendor", "pkg")
+            os.makedirs(vendor_pkg)
+            with open(os.path.join(vendor_pkg, "go.mod"), "w", encoding="utf-8") as fh:
+                fh.write("module example.com/vendor\n\ngo 1.24.0\n")
+            self.assertFalse(scan_repo._detect_go_124_plus(d, os.path.join(vendor_pkg, "tls.go")))
+
+            # A repo root whose own directory name is in SKIP_DIRS must still resolve its modules.
+            build_root = os.path.join(d, "build")
+            build_api = os.path.join(build_root, "services", "api")
+            os.makedirs(build_api)
+            with open(os.path.join(build_api, "go.mod"), "w", encoding="utf-8") as fh:
+                fh.write("module example.com/api\n\ngo 1.24.0\n")
+            self.assertTrue(scan_repo._detect_go_124_plus(build_root, os.path.join(build_api, "tls.go")))
+
+            # Backward-compatible root-only check still inspects <root>/go.mod.
+            self.assertTrue(scan_repo._detect_go_124_plus(d))
+            self.assertFalse(scan_repo._detect_go_124_plus(build_root))
+
+            # Reparse points (symlinks or NTFS junctions) on ancestor dirs or go.mod fail closed.
+            api = os.path.join(d, "services", "api")
+            os.makedirs(api)
+            api_go_mod = os.path.join(api, "go.mod")
+            with open(api_go_mod, "w", encoding="utf-8") as fh:
+                fh.write("module example.com/api\n\ngo 1.24.0\n")
+            api_tls = os.path.join(api, "tls.go")
+
+            with mock.patch.object(
+                scan_repo, "_is_reparse_point",
+                side_effect=lambda p: os.path.normcase(p) == os.path.normcase(api),
+            ):
+                self.assertFalse(scan_repo._detect_go_124_plus(d, api_tls))
+
+            with mock.patch.object(
+                scan_repo, "_is_reparse_point",
+                side_effect=lambda p: os.path.normcase(p) == os.path.normcase(api_go_mod),
+            ):
+                self.assertFalse(scan_repo._detect_go_124_plus(d, api_tls))
+
+            # A go.mod resolving outside repo root via realpath fails closed.
+            outside_go_mod = os.path.join(outside, "go.mod")
+            with open(outside_go_mod, "w", encoding="utf-8") as fh:
+                fh.write("module example.com/outside\n\ngo 1.24.0\n")
+            real_realpath = os.path.realpath
+            with mock.patch.object(
+                scan_repo.os.path, "realpath",
+                side_effect=lambda p: outside_go_mod if os.path.normcase(p) == os.path.normcase(api_go_mod) else real_realpath(p),
+            ):
+                self.assertFalse(scan_repo._detect_go_124_plus(d, api_tls))
+
+            # Outside file_path fails closed.
+            self.assertFalse(scan_repo._detect_go_124_plus(d, os.path.join(outside, "tls.go")))
+
+            # Cache hits reuse results cleanly within the same repo root.
+            cache = {}
+            self.assertTrue(scan_repo._detect_go_124_plus(d, api_tls, cache))
+            self.assertIn(os.path.normcase(api), cache)
 
 
 if __name__ == "__main__":

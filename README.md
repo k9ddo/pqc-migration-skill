@@ -1,14 +1,15 @@
 <div align="center">
-  <img src="./assets/pqc-logo.png" alt="pqc-migration — Post-Quantum Cryptography (PQC) Audit and Migration Skill Logo" width="108" height="108" />
+  <img src="https://raw.githubusercontent.com/sujalmallick/pqc-migration-skill/main/assets/pqc-logo.png" alt="pqc-migration — Post-Quantum Cryptography (PQC) Audit and Migration Skill Logo" width="108" height="108" />
   <h1>pqc-migration</h1>
   <p><strong>Post-Quantum Cryptography (PQC) Audit &amp; Migration Skill for AI Coding Agents</strong></p>
   <p>A zero-dependency Python 3.8+ Agent Skill that scans repositories for quantum-vulnerable cryptography (RSA, ECDSA, ECDH, DH, Ed25519), probes live TLS 1.3 endpoints for hybrid <code>X25519MLKEM768</code>, and generates prioritized NIST FIPS 203/204/205 (<code>ML-KEM</code>, <code>ML-DSA</code>, <code>SLH-DSA</code>) migration plans.</p>
   <p>
     <a href="https://github.com/sujalmallick/pqc-migration-skill"><img src="https://img.shields.io/badge/Python-3.8%2B%20(stdlib%20only)-3776AB?logo=python&logoColor=white" alt="Python 3.8+" /></a>
     <a href="https://github.com/sujalmallick/pqc-migration-skill/actions/workflows/check.yml"><img src="https://github.com/sujalmallick/pqc-migration-skill/actions/workflows/check.yml/badge.svg" alt="CI Status" /></a>
+    <a href="https://pypi.org/project/pqc-migration-skill/"><img src="https://img.shields.io/pypi/v/pqc-migration-skill?color=3776AB&logo=pypi&logoColor=white" alt="PyPI Version" /></a>
     <a href="https://github.com/sujalmallick/pqc-migration-skill/releases/latest"><img src="https://img.shields.io/github/v/release/sujalmallick/pqc-migration-skill?color=22C55E" alt="Latest Release" /></a>
-    <a href="pqc-migration/SKILL.md"><img src="https://img.shields.io/badge/Agent%20Skills-Spec%20%2B%20Slash%20Commands-818CF8" alt="Agent Skills Spec and Slash Commands" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" /></a>
+    <a href="https://github.com/sujalmallick/pqc-migration-skill/blob/main/pqc-migration/SKILL.md"><img src="https://img.shields.io/badge/Agent%20Skills-Spec%20%2B%20Slash%20Commands-818CF8" alt="Agent Skills Spec and Slash Commands" /></a>
+    <a href="https://github.com/sujalmallick/pqc-migration-skill/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" /></a>
   </p>
 </div>
 
@@ -95,7 +96,7 @@ flowchart LR
 
 ### 1. Run with `uvx` or `pipx` (PyPI)
 
-Once published to PyPI from the next release tag (`v1.0.1+`), you can run the CLI without cloning:
+Run the CLI without cloning using [`pqc-migration-skill` on PyPI](https://pypi.org/project/pqc-migration-skill/):
 
 ```bash
 # Run without installing (uvx)
@@ -166,8 +167,6 @@ python pqc-migration/scripts/check_tls.py https://example.com:443
 python pqc-migration/scripts/check_tls.py https://[::1]:443 --allow-private
 ```
 
-> **Note for `v1.0.0` users:** Do **not** gate CI merges on `--baseline` or `--diff` until `v1.0.1` ships (fixes for subdirectory `--diff` and per-finding `--baseline` fingerprinting are on `develop` in `#347` and follow-up PRs).
-
 The scanner's stdout output modes (`--json`, `--full`, `--sarif`, `--cbom`, `--graph`) are mutually exclusive; file outputs (`--json-out`, `--cbom-out`, `--graph-out`, `--sarif-out`) can be combined in a single scan pass. `--max-per-rule N` requires `--full` and a positive `N`; repeat `--exclude GLOB` to skip paths (a leading `./` is accepted). It skips common generated caches (`.pytest_cache`, `.mypy_cache`, `.ruff_cache`) and lockfiles such as `uv.lock`. The `--cbom` and `--graph` lockfile inventories use the same default directory exclusions. Old-runtime findings include Node.js 6–20, Go 1.0–1.23, Ruby 2, and PHP 7 container image tags.
 
 IPv6 targets must be bracketed, for example `[::1]` or `https://[::1]:443`. Bare IPv6 targets return a usage error with a bracketing hint.
@@ -180,15 +179,13 @@ Drop the composite action into a workflow to scan on every push or pull request 
 
 ```yaml
 - uses: actions/checkout@v4  # pin to a full commit SHA in production
-- uses: sujalmallick/pqc-migration-skill@v1.0.0  # pin to a full commit SHA in production
+- uses: sujalmallick/pqc-migration-skill@v1.0.1  # pin to a full commit SHA in production
   with:
     path: "."
     fail-on: "HIGH"
     sarif-file: "pqc.sarif"
     # On untrusted PRs, point ignore-file at a trusted policy outside the PR checkout
 ```
-
-> Wait for `v1.0.1` before gating merges on `baseline` or `diff` inputs (fixes are on `develop`).
 
 ---
 
