@@ -14,12 +14,13 @@ CRYPTO_PKG_RX = re.compile(
     r"jose|joserfc|python-jose|jwk|jwt|pyjwt|dkim|dkimpy|pgp|gpg|ssl|tls|rustls|"
     r"openssl|pyopenssl|bouncycastle|certifi|ring|p256|p384|k256|ed25519|elliptic|tweetnacl|"
     r"pynacl|nacl|paramiko|authlib|rsa|ecdsa|x509|circl|liboqs|oqs|pqcrypto|ml-?kem|ml-?dsa|"
-    r"aws-lc|graviola|rcgen)(?:$|[/._-])"
+    r"aws-lc|graviola|rcgen|blst|bls12[-_]?381|bn254|py_ecc|ark-bls12-381|ark-bn254|gnark-crypto|pairing)(?:$|[/._-])"
 )
 
 CLASSICAL_ONLY_PKGS = {
     "p256", "p384", "k256", "ed25519-dalek", "rsa", "ecdsa",
     "elliptic", "node-forge", "tweetnacl", "jsonwebtoken", "pycryptodome",
+    "blst", "py_ecc", "ark-bls12-381", "ark-bn254", "gnark-crypto",
 }
 
 PQC_READY_PKGS = {
@@ -39,6 +40,8 @@ OPERATIONAL_LEAD_RULES = frozenset({"backup-upload"})
 
 PRIMITIVE_MAP = {
     "kex-ecdh": ("algorithm", "key-agree"),
+    "deprecated-dh": ("algorithm", "key-agree"),
+    "pairing-ecc": ("algorithm", "other"),
     "tls-groups": ("protocol", "other"),
     "tls-protocols": ("protocol", "other"),
     "tls-policy": ("protocol", "other"),
@@ -50,6 +53,7 @@ PRIMITIVE_MAP = {
     "rsa-keygen": ("algorithm", "unknown"),
     "ecc-keygen": ("algorithm", "unknown"),
     "dsa-keygen": ("algorithm", "signature"),
+    "dsa-sign": ("algorithm", "signature"),
     "jwt-sig": ("algorithm", "signature"),
     "rsa-sign": ("algorithm", "signature"),
     "codesign": ("algorithm", "signature"),
@@ -560,18 +564,37 @@ def build_cbom(findings, repo_root, files_scanned, skill_version="1.0.1", lockfi
             lines_list = [primary_line] + [ln for ln in raw_lines if ln != primary_line]
         else:
             lines_list = raw_lines
+        cert_info = f.get("cert_info")
         is_pqc_hit = f["category"] == "pqc-present" or f["rule"] == "tls-groups-pq"
         if (
-            is_pqc_hit
+            (is_pqc_hit or (cert_info and cert_info.get("nist_tier") == "pqc"))
             and f.get("confidence") in ("high", "medium")
             and f.get("path_type") not in ("tests", "docs", "vendored")
         ):
             status = "pqc"
         else:
             status = "needs-review"
+        if cert_info:
+            asset_type = "certificate"
         crypto_props = {"assetType": asset_type}
         if asset_type == "algorithm":
             crypto_props["algorithmProperties"] = {"primitive": primitive}
+        props = [
+            {"name": "pqc:rule", "value": f["rule"]},
+            {"name": "pqc:category", "value": f["category"]},
+            {"name": "pqc:severity", "value": f["severity"]},
+            {"name": "pqc:confidence", "value": f["confidence"]},
+            {"name": "pqc:path_type", "value": f["path_type"]},
+            {"name": "pqc:migration_status", "value": status},
+        ]
+        if cert_info:
+            props.append({"name": "pqc:cert_algorithm", "value": str(cert_info.get("algorithm", "unknown"))})
+            if cert_info.get("curve"):
+                props.append({"name": "pqc:cert_curve", "value": str(cert_info["curve"])})
+            if cert_info.get("key_bits") is not None:
+                props.append({"name": "pqc:cert_key_bits", "value": str(cert_info["key_bits"])})
+            props.append({"name": "pqc:cert_is_ca", "value": str(bool(cert_info.get("is_ca"))).lower()})
+            props.append({"name": "pqc:nist_tier", "value": str(cert_info.get("nist_tier", "unknown"))})
         ref = f"crypto-{crypto_count}-{f['rule']}"
         components.append({
             "type": "cryptographic-asset",
@@ -583,14 +606,7 @@ def build_cbom(findings, repo_root, files_scanned, skill_version="1.0.1", lockfi
                     {"location": rel_file, "line": ln} for ln in lines_list
                 ],
             },
-            "properties": [
-                {"name": "pqc:rule", "value": f["rule"]},
-                {"name": "pqc:category", "value": f["category"]},
-                {"name": "pqc:severity", "value": f["severity"]},
-                {"name": "pqc:confidence", "value": f["confidence"]},
-                {"name": "pqc:path_type", "value": f["path_type"]},
-                {"name": "pqc:migration_status", "value": status},
-            ],
+            "properties": props,
         })
         dependencies.append({"ref": ref, "dependsOn": []})
 
